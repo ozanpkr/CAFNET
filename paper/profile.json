@@ -1,0 +1,188 @@
+{
+  "platform": "macOS-27.0.1-arm64-arm-64bit",
+  "device": "cpu",
+  "torch": "2.9.0",
+  "torchvision": "0.24.0",
+  "thop": "2.0.18",
+  "threads": 1,
+  "warmup": 20,
+  "repeats": 100,
+  "results": [
+    {
+      "backbone": "resnet18",
+      "variant": "full",
+      "training_params": 11179590,
+      "inference_params": 11179590,
+      "macs": 1823524864,
+      "median_ms": 14.505271,
+      "mean_ms": 14.45019746,
+      "sd_ms": 0.3636124931403844,
+      "fps": 69.20320658372512
+    },
+    {
+      "backbone": "resnet18",
+      "variant": "cut",
+      "training_params": 2784326,
+      "inference_params": 2784326,
+      "macs": 1412004608,
+      "median_ms": 12.209208,
+      "mean_ms": 12.24685839,
+      "sd_ms": 0.35513989022597153,
+      "fps": 81.6535937752441
+    },
+    {
+      "backbone": "resnet18",
+      "variant": "se",
+      "training_params": 2794566,
+      "inference_params": 2794566,
+      "macs": 1412165760,
+      "median_ms": 12.3926665,
+      "mean_ms": 12.49643209,
+      "sd_ms": 0.5664446889024022,
+      "fps": 80.02284114361157
+    },
+    {
+      "backbone": "resnet18",
+      "variant": "con",
+      "training_params": 2809030,
+      "inference_params": 2784326,
+      "macs": 1412004608,
+      "median_ms": 12.183812,
+      "mean_ms": 12.24886835,
+      "sd_ms": 0.34316447735341127,
+      "fps": 81.64019494911136
+    },
+    {
+      "backbone": "resnet18",
+      "variant": "cafnet",
+      "training_params": 2819270,
+      "inference_params": 2794566,
+      "macs": 1412165760,
+      "median_ms": 12.348125,
+      "mean_ms": 12.35130413,
+      "sd_ms": 0.37929836081387697,
+      "fps": 80.96311041124044
+    },
+    {
+      "backbone": "resnet18",
+      "variant": "eca",
+      "training_params": 2784332,
+      "inference_params": 2784332,
+      "macs": 1412005760,
+      "median_ms": 12.226104,
+      "mean_ms": 12.28572412,
+      "sd_ms": 0.379770695869438,
+      "fps": 81.39528368312409
+    },
+    {
+      "backbone": "resnet18",
+      "variant": "eca-con",
+      "training_params": 2809036,
+      "inference_params": 2784332,
+      "macs": 1412005760,
+      "median_ms": 12.5306665,
+      "mean_ms": 12.57526047,
+      "sd_ms": 0.3969935553976942,
+      "fps": 79.52121567466826
+    },
+    {
+      "backbone": "mobilenet",
+      "variant": "full",
+      "training_params": 1524006,
+      "inference_params": 1524006,
+      "macs": 61460088,
+      "median_ms": 10.440875,
+      "mean_ms": 10.45418037,
+      "sd_ms": 0.1986748713138348,
+      "fps": 95.65551431173557
+    },
+    {
+      "backbone": "mobilenet",
+      "variant": "cut",
+      "training_params": 190814,
+      "inference_params": 190814,
+      "macs": 40120872,
+      "median_ms": 7.095875,
+      "mean_ms": 7.07602717,
+      "sd_ms": 0.1801046958058963,
+      "fps": 141.32223859168704
+    },
+    {
+      "backbone": "mobilenet",
+      "variant": "se",
+      "training_params": 191150,
+      "inference_params": 191150,
+      "macs": 40149504,
+      "median_ms": 7.1053335,
+      "mean_ms": 7.09205702,
+      "sd_ms": 0.15663001498384016,
+      "fps": 141.00281444155675
+    },
+    {
+      "backbone": "mobilenet",
+      "variant": "con",
+      "training_params": 195550,
+      "inference_params": 190814,
+      "macs": 40120872,
+      "median_ms": 6.981042,
+      "mean_ms": 6.96912667,
+      "sd_ms": 0.1405874630634872,
+      "fps": 143.49000202632277
+    },
+    {
+      "backbone": "mobilenet",
+      "variant": "cafnet",
+      "training_params": 195886,
+      "inference_params": 191150,
+      "macs": 40149504,
+      "median_ms": 7.091646,
+      "mean_ms": 7.07002164,
+      "sd_ms": 0.17427824023945157,
+      "fps": 141.44228277072148
+    },
+    {
+      "backbone": "mobilenet",
+      "variant": "eca",
+      "training_params": 190820,
+      "inference_params": 190820,
+      "macs": 40121088,
+      "median_ms": 7.0960625,
+      "mean_ms": 7.04322749,
+      "sd_ms": 0.23521186715241038,
+      "fps": 141.9803636074234
+    },
+    {
+      "backbone": "mobilenet",
+      "variant": "eca-con",
+      "training_params": 195556,
+      "inference_params": 190820,
+      "macs": 40121088,
+      "median_ms": 7.1718125,
+      "mean_ms": 8.92019835,
+      "sd_ms": 4.746647210242571,
+      "fps": 112.10513048737307
+    },
+    {
+      "backbone": "shuffle",
+      "variant": "full",
+      "training_params": 1259754,
+      "inference_params": 1259754,
+      "macs": 151690936,
+      "median_ms": 5.9914795000000005,
+      "mean_ms": 6.05726087,
+      "sd_ms": 0.31513665246351813,
+      "fps": 165.09112311023844
+    },
+    {
+      "backbone": "efficient",
+      "variant": "full",
+      "training_params": 4015234,
+      "inference_params": 4015234,
+      "macs": 413872704,
+      "median_ms": 37.464604,
+      "mean_ms": 38.15599991,
+      "sd_ms": 1.306383816634656,
+      "fps": 26.208197986128994
+    }
+  ]
+}

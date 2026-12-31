@@ -208,3 +208,9 @@ __marimo__/
 
 dataset/
 .idea
+
+runs/
+raw-data/
+
+.DS_Store
+DIAT-uSAT_dataset/

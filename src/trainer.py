@@ -1,333 +1,233 @@
-import os
+import csv
+import json
+import math
 import time
 
 import numpy as np
-import pandas as pd
 import torch
 from sklearn.metrics import (
-    precision_score,
-    recall_score,
-    f1_score, confusion_matrix, matthews_corrcoef, cohen_kappa_score
+    classification_report,
+    cohen_kappa_score,
+    confusion_matrix,
+    matthews_corrcoef,
 )
-from tabulate import tabulate
-from tqdm import tqdm
+from torch.nn import functional as F
+from torch.utils.data import DataLoader
 
-from .dataset import CustomDataset
+from .model import build
 
 
 def multi_view_supcon(f2, f3, labels, temperature=0.07):
-    feats = torch.cat([f2, f3], dim=0)
-
-    if labels.ndim == 1:
-        labels = labels.repeat(2)
-        mask = torch.eq(labels.unsqueeze(0), labels.unsqueeze(1)).float().to(f2.device)
-    else:
-        labels = labels.repeat(2, 1)
-        common = (labels.unsqueeze(1) * labels.unsqueeze(0)).sum(dim=-1)
-        mask = (common > 0).float().to(f2.device)
-
-    logits = torch.div(torch.matmul(feats, feats.T), temperature)
-    logits_mask = torch.ones_like(mask) - torch.eye(mask.size(0), device=f2.device)
-    mask = mask * logits_mask
-
-    exp_logits = torch.exp(logits) * logits_mask
-    log_prob = logits - torch.log(exp_logits.sum(1, keepdim=True))
-    mean_log_prob_pos = (mask * log_prob).sum(1) / mask.sum(1)
-    loss = -mean_log_prob_pos.mean()
-    return loss
+    if temperature <= 0:
+        raise ValueError("Temperature must be positive")
+    features = torch.cat((f2, f3))
+    labels = labels.repeat(2)
+    diagonal = torch.eye(len(labels), device=labels.device, dtype=torch.bool)
+    positives = (labels[:, None] == labels) & ~diagonal
+    scores = features @ features.T / temperature
+    logp = F.log_softmax(scores.masked_fill(diagonal, -torch.inf), dim=1)
+    return -(logp.masked_fill(~positives, 0).sum(1) / positives.sum(1)).mean()
 
 
-def _compute_streaming_metrics(preds_list, labels_list, num_classes=6, average='macro') -> dict:
-    """
-    Streaming metric hesaplama fonksiyonu (multi-class)
-
-    preds_list: Tahminlerin listesi (her batch)
-    labels_list: Gerçek etiketlerin listesi (her batch)
-    num_classes: Sınıf sayısı
-    average: 'micro', 'macro' veya 'weighted'
-    """
-    all_preds = np.concatenate([np.array(pred) for pred in preds_list])
-    all_labels = np.concatenate([np.array(label) for label in labels_list])
-
-    cm = confusion_matrix(all_labels, all_preds, labels=np.arange(num_classes))
-    tp = np.diag(cm)
-    total = cm.sum()
-    accuracy = tp.sum() / total if total > 0 else 0.0
-
-    precision = precision_score(all_labels, all_preds, average=average, zero_division=0)
-    recall = recall_score(all_labels, all_preds, average=average, zero_division=0)
-    f1 = f1_score(all_labels, all_preds, average=average, zero_division=0)
-    mcc = matthews_corrcoef(all_labels, all_preds)
-    kappa = cohen_kappa_score(all_labels, all_preds)
-
-    return {
-        "accuracy": accuracy,
-        "precision": precision,
-        "recall": recall,
-        "f1": f1,
-        "mcc": mcc,
-        "kappa": kappa,
-    }
+def unpack(output):
+    return output if isinstance(output, tuple) else (output, None, None)
 
 
-class Trainer:
-    """
-    A robust and flexible trainer class for deep learning models,
-    now with optional contrastive loss on attention features
-    and support for multi-label classification.
-    """
-
-    def __init__(
-            self,
-            model: torch.nn.Module,
-            dataset: CustomDataset,
-            exp_key: str,
-            root: str = "./",
-            device: str = "auto",
-            epochs: int = 50,
-            use_doppnet: bool = False,
-    ):
-        self._model = model
-        self._dataset = dataset
-        self._criterion = torch.nn.CrossEntropyLoss()
-
-        self.log_sigma_con = torch.nn.Parameter(torch.tensor(0.0, device="cuda"))
-        self._optimizer = torch.optim.AdamW(
-            params=list(self._model.parameters()) + [self.log_sigma_con], lr=0.001)
-
-        self._scheduler = None
-        self._exp_key = exp_key
-        self._root = root
-        self._epochs = epochs
-        self._use_doppnet = use_doppnet
-        # Logs
-        self._train_metrics_df = pd.DataFrame()
-        self._val_metrics_df = pd.DataFrame()
-        self._best_val_loss = float("inf")
-        self._best_model_state = None
-
-        # Device
-        if device == "auto":
-            self._device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        else:
-            self._device = torch.device(device)
-        self._model.to(self._device)
-
-        # Folders & scheduler
-        self._create_directories()
-        self._initalize_scheduler()
-
-        print(f"Starting experiment: {self._exp_key}")
-        print(f"Using device: {self._device}")
-        if self._device.type == "cuda":
-            print(f"GPU Properties: {torch.cuda.get_device_properties(self._device)}")
-
-    def _create_directories(self):
-        for folder_name in ["weights", "results", "logs"]:
-            folder_path = os.path.join(self._root, folder_name)
-            os.makedirs(folder_path, exist_ok=True)
-
-    def _initalize_scheduler(self):
-        self._scheduler = torch.optim.lr_scheduler.OneCycleLR(
-            self._optimizer,
-            max_lr=1e-3,
-            steps_per_epoch=len(self._dataset.train_loader),
-            epochs=self._epochs,
-            pct_start=0.3,
-            anneal_strategy='cos',
-            div_factor=25,
-            final_div_factor=1e5
-        )
-
-    def train(self):
-        for epoch in range(self._epochs):
-            start_time = time.time()
-            train_loss, train_metrics = self._run_epoch(self._dataset.train_loader, training=True)
-            val_loss, val_metrics = self._run_epoch(self._dataset.val_loader, training=False)
-            epoch_time = time.time() - start_time
-            self._log_metrics(
-                epoch + 1, train_loss, train_metrics, val_loss, val_metrics, epoch_time
+def epoch(model, loader, device, alpha, temperature, optimizer=None, scheduler=None):
+    training = optimizer is not None
+    model.train(training)
+    total = np.zeros(3)
+    predictions, truth = [], []
+    with torch.set_grad_enabled(training):
+        for x, y in loader:
+            x, y = x.to(device), y.to(device)
+            logits, early, late = unpack(model(x))
+            ce = F.cross_entropy(logits, y)
+            con = (
+                multi_view_supcon(early, late, y, temperature)
+                if early is not None
+                else ce.new_zeros(())
             )
+            loss = ce + alpha * con
+            if training:
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                optimizer.step()
+                scheduler.step()
+            total += np.array([ce.item(), con.item(), loss.item()]) * len(y)
+            predictions.extend(logits.argmax(1).tolist())
+            truth.extend(y.tolist())
+    metrics = dict(zip(("ce", "supcon", "objective"), (total / len(truth)).tolist()))
+    report = classification_report(
+        truth,
+        predictions,
+        target_names=loader.dataset.classes,
+        output_dict=True,
+        zero_division=0,
+    )
+    metrics.update(
+        accuracy=report["accuracy"],
+        precision=report["macro avg"]["precision"],
+        recall=report["macro avg"]["recall"],
+        f1=report["macro avg"]["f1-score"],
+        mcc=float(matthews_corrcoef(truth, predictions)),
+        kappa=float(cohen_kappa_score(truth, predictions)),
+    )
+    return metrics, predictions, report, confusion_matrix(truth, predictions).tolist()
 
-            if val_loss < self._best_val_loss:
-                self._best_val_loss = val_loss
-                self._best_model_state = self._model.state_dict()
-                print(f"New best validation loss: {self._best_val_loss:.4f}")
 
-        print(f"\nTraining finished. Best Validation Loss: {self._best_val_loss:.4f}")
+def save_atomic(payload, path):
+    temporary = path.with_suffix(".tmp")
+    torch.save(payload, temporary)
+    temporary.replace(path)
 
-        if self._best_model_state:
-            self.save_model_weights()
-        self._save_metrics_to_excel()
 
-    def _save_metrics_to_excel(self):
-        filepath = os.path.join(self._root, "results", f"{self._exp_key}_metrics.xlsx")
-        try:
-            with pd.ExcelWriter(filepath) as writer:
-                self._train_metrics_df.to_excel(writer, sheet_name="Train Metrics", index=False)
-                self._val_metrics_df.to_excel(writer, sheet_name="Validation Metrics", index=False)
-            print(f"Metrics saved to {filepath}")
-        except Exception as e:
-            print(f"Error saving metrics to Excel: {e}")
-
-    def save_model_weights(self):
-        if self._best_model_state is not None:
-            filename = f"best_model_{self._exp_key}.pt"
-            filepath = os.path.join(self._root, "weights", filename)
-            torch.save(self._best_model_state, filepath)
-            print(f"Best model weights saved to {filepath}")
-        else:
-            print("No best model state to save.")
-
-    def _run_epoch(self, loader, training: bool = True) -> tuple[float, dict]:
-        """
-        Tek fonksiyon ile hem eğitim hem validasyon epoch'u çalıştırır.
-
-        loader: DataLoader (train veya val)
-        training: True -> eğitim modu, False -> validation modu
-        """
-        if training:
-            self._model.train()
-        else:
-            self._model.eval()
-
-        running_loss = 0.0
-        all_preds, all_labels = [], []
-
-        context = torch.enable_grad() if training else torch.no_grad()
-
-        with context:
-            desc = "Training" if training else "Validation"
-            with tqdm(loader, desc=desc, unit="batch") as pbar:
-                for inputs, labels in pbar:
-                    inputs, labels = inputs.to(self._device), labels.to(self._device).long()
-
-                    if training:
-                        self._optimizer.zero_grad()
-
-                    outputs, feats2, feats3 = self._model(inputs)
-
-                    if self._use_doppnet:
-                        onehot = torch.nn.functional.one_hot(labels, num_classes=self._dataset.num_classes).float()
-                        contrastive_loss = multi_view_supcon(feats2, feats3, onehot)
-                    else:
-                        contrastive_loss = 0
-
-                    main_loss = self._criterion(outputs, labels)
-
-                    if self._use_doppnet and isinstance(contrastive_loss, torch.Tensor):
-
-                        loss_con_weighted = contrastive_loss * torch.nn.functional.sigmoid(self.log_sigma_con)
-                    else:
-                        loss_con_weighted = 0.0
-
-                    loss = main_loss + loss_con_weighted
-
-                    if training:
-                        loss.backward()
-                        self._optimizer.step()
-                        self._scheduler.step()
-
-                    running_loss += loss.item()
-
-                    preds = torch.argmax(outputs, dim=1).cpu().numpy()
-                    labels_np = labels.cpu().numpy()
-                    all_preds.append(preds)
-                    all_labels.append(labels_np)
-
-                    pbar.set_postfix(loss=loss.item())
-
-        avg_loss = running_loss / len(loader)
-        metrics = _compute_streaming_metrics(all_preds, all_labels, num_classes=self._dataset.num_classes)
-
-        return avg_loss, metrics
-
-    def _log_metrics(self, epoch: int, train_loss: float, train_metrics: dict,
-                     val_loss: float, val_metrics: dict, epoch_time: float):
-        train_metrics_data = {
-            "Epoch": epoch,
-            "Loss": train_loss,
-            **{k.title(): v for k, v in train_metrics.items()},
-            "Epoch Time": epoch_time,
+def train(args, data, seed, directory):
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    resume = getattr(args, "resume", False)
+    directory.mkdir(parents=True, exist_ok=resume)
+    cuda = args.device.startswith("cuda")
+    loaders = {
+        s: DataLoader(
+            d,
+            batch_size=16 if s == "train" else 8,
+            shuffle=s == "train",
+            pin_memory=cuda,
+            generator=torch.Generator().manual_seed(seed),
+        )
+        for s, d in data.items()
+    }
+    classes = data["train"].classes
+    depth = getattr(args, "depth", 2)
+    model = build(args.backbone, args.variant, len(classes), depth=depth).to(
+        args.device
+    )
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.001, weight_decay=0.01)
+    scheduler = torch.optim.lr_scheduler.OneCycleLR(
+        optimizer,
+        max_lr=0.001,
+        epochs=args.epochs,
+        steps_per_epoch=len(loaders["train"]),
+        pct_start=0.3,
+        anneal_strategy="cos",
+        div_factor=25,
+        final_div_factor=1e5,
+    )
+    best, history = float("inf"), []
+    checkpoint = directory / "best.pt"
+    last = directory / "last.pt"
+    if resume and last.is_file():
+        state = torch.load(last, map_location="cpu", weights_only=True)
+        model.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+        history, best = state["history"], state["best"]
+        loaders["train"].generator.set_state(state["shuffle"])
+        torch.set_rng_state(state["rng"])
+        if cuda:
+            torch.cuda.set_rng_state(state["cuda_rng"], args.device)
+        del state
+        print(f"Resuming after epoch {len(history)}", flush=True)
+    for number in range(len(history) + 1, args.epochs + 1):
+        start = time.perf_counter()
+        train_metrics = epoch(
+            model,
+            loaders["train"],
+            args.device,
+            args.alpha,
+            args.temperature,
+            optimizer,
+            scheduler,
+        )[0]
+        seconds = time.perf_counter() - start
+        val, _, report, matrix = epoch(
+            model, loaders["val"], args.device, args.alpha, args.temperature
+        )
+        if not math.isfinite(val["ce"]) or not math.isfinite(
+            train_metrics["objective"]
+        ):
+            raise FloatingPointError(
+                "Nonfinite loss. Check training data and settings."
+            )
+        history.append(
+            {
+                "epoch": number,
+                "train": train_metrics,
+                "val": val,
+                "train_seconds": seconds,
+            }
+        )
+        (directory / "history.json").write_text(json.dumps(history, indent=2))
+        print(
+            f"Seed {seed} | epoch {number}/{args.epochs} | {seconds:.1f}s | "
+            f"val CE {val['ce']:.5f} | accuracy {val['accuracy']:.2%}",
+            flush=True,
+        )
+        if val["ce"] < best:
+            best = val["ce"]
+            (directory / "validation.json").write_text(
+                json.dumps(
+                    {
+                        "epoch": number,
+                        "classes": classes,
+                        "metrics": val,
+                        "report": report,
+                        "confusion": matrix,
+                    },
+                    indent=2,
+                )
+            )
+            save_atomic(
+                {"epoch": number, "model": model.state_dict(), "classes": classes},
+                checkpoint,
+            )
+        if resume:
+            save_atomic(
+                {
+                    "model": model.state_dict(),
+                    "optimizer": optimizer.state_dict(),
+                    "scheduler": scheduler.state_dict(),
+                    "best": best,
+                    "history": history,
+                    "shuffle": loaders["train"].generator.get_state(),
+                    "rng": torch.get_rng_state(),
+                    "cuda_rng": torch.cuda.get_rng_state(args.device) if cuda else None,
+                },
+                last,
+            )
+    saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    if args.validation_only:
+        return history[saved["epoch"] - 1]["val"]
+    inference = build(
+        args.backbone, args.variant, len(classes), inference=True, depth=depth
+    )
+    inference.load_state_dict(
+        {
+            k: v
+            for k, v in saved["model"].items()
+            if not k.startswith(("proj2.", "proj3."))
         }
-        val_metrics_data = {
-            "Epoch": epoch,
-            "Loss": val_loss,
-            **{k.title(): v for k, v in val_metrics.items()},
-        }
-        self._train_metrics_df = pd.concat([self._train_metrics_df, pd.DataFrame([train_metrics_data])],
-                                           ignore_index=True)
-        self._val_metrics_df = pd.concat([self._val_metrics_df, pd.DataFrame([val_metrics_data])], ignore_index=True)
-
-        data = [
-            [
-                epoch,
-                "Train",
-                f"{train_loss:.4f}",
-                f"{train_metrics['accuracy']:.4f}",
-                f"{train_metrics['precision']:.4f}",
-                f"{train_metrics['recall']:.4f}",
-                f"{train_metrics['f1']:.4f}",
-                f"{train_metrics['mcc']:.4f}",
-                f"{train_metrics['kappa']:.4f}",
-            ],
-            [
-                "",
-                "Validation",
-                f"{val_loss:.4f}",
-                f"{val_metrics['accuracy']:.4f}",
-                f"{val_metrics['precision']:.4f}",
-                f"{val_metrics['recall']:.4f}",
-                f"{val_metrics['f1']:.4f}",
-                f"{val_metrics['mcc']:.4f}",
-                f"{val_metrics['kappa']:.4f}",
-            ],
-        ]
-
-        headers = [
-            "Epoch", "Stage", "Loss", "Accuracy", "Precision",
-            "Recall", "F1-Score", "MCC", "Cohen's Kappa"
-        ]
-        table = tabulate(data, headers=headers, tablefmt="pretty")
-        print(table)
-
-    def test(self, model_path: str, test_loader) -> dict:
-        """
-        Önceden eğitilmiş model ağırlığını yükler ve test seti üzerinde metrikleri hesaplar.
-
-        model_path: Kaydedilmiş model ağırlık dosyası (.pt)
-        test_loader: Test veri loader'ı
-        """
-        if not os.path.exists(model_path):
-            raise FileNotFoundError(f"Model dosyası bulunamadı: {model_path}")
-
-        self._model.load_state_dict(torch.load(model_path, map_location=self._device))
-        self._model.to(self._device)
-        self._model.eval()
-
-        all_preds, all_labels = [], []
-        running_loss = 0.0
-        criterion = torch.nn.CrossEntropyLoss()
-
-        with torch.no_grad():
-            with tqdm(test_loader, desc="Testing", unit="batch") as pbar:
-                for inputs, labels in pbar:
-                    inputs, labels = inputs.to(self._device), labels.to(self._device).long()
-                    outputs, _, _ = self._model(inputs)
-                    loss = criterion(outputs, labels)
-                    running_loss += loss.item()
-
-                    preds = torch.argmax(outputs, dim=1).cpu().numpy()
-                    labels_np = labels.cpu().numpy()
-                    all_preds.append(preds)
-                    all_labels.append(labels_np)
-
-                    pbar.set_postfix(loss=loss.item())
-
-        avg_loss = running_loss / len(test_loader)
-        metrics = _compute_streaming_metrics(all_preds, all_labels, num_classes=self._dataset.num_classes)
-        metrics["loss"] = avg_loss
-
-        data = [[avg_loss] + [metrics[k] for k in ["accuracy", "precision", "recall", "f1", "mcc", "kappa"]]]
-        headers = ["Loss", "Accuracy", "Precision", "Recall", "F1-Score", "MCC", "Cohen's Kappa"]
-        print(tabulate(data, headers=headers, tablefmt="pretty"))
+    )
+    save_atomic(inference.state_dict(), directory / "inference.pt")
+    test, preds, report, matrix = epoch(
+        inference.to(args.device), loaders["test"], args.device, 0, args.temperature
+    )
+    test.pop("supcon")
+    test.pop("objective")
+    rows = data["test"].rows
+    with (directory / "predictions.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=[*rows[0], "prediction"])
+        writer.writeheader()
+        for row, pred in zip(rows, preds):
+            writer.writerow(dict(row, prediction=classes[pred]))
+    result = {
+        "seed": seed,
+        "best_epoch": saved["epoch"],
+        "test": test,
+        "classes": classes,
+        "report": report,
+        "confusion": matrix,
+    }
+    (directory / "metrics.json").write_text(json.dumps(result, indent=2))
+    return test

@@ -1,0 +1,91 @@
+{
+  "original": {
+    "three_long": 799,
+    "three_short": 800,
+    "combined": 815,
+    "bionic_bird": 800,
+    "two_blades": 800,
+    "quadcopter": 835
+  },
+  "sizes": [
+    [
+      "three_long",
+      1400,
+      1050,
+      799
+    ],
+    [
+      "three_short",
+      1400,
+      1050,
+      800
+    ],
+    [
+      "combined",
+      1400,
+      1050,
+      815
+    ],
+    [
+      "bionic_bird",
+      700,
+      525,
+      800
+    ],
+    [
+      "two_blades",
+      1400,
+      1050,
+      800
+    ],
+    [
+      "quadcopter",
+      1400,
+      1050,
+      835
+    ]
+  ],
+  "duplicates": [
+    [
+      "3_long_blades_rotor/figure782.jpg",
+      "3_long_blades_rotor/figure783.jpg"
+    ],
+    [
+      "Bird/figure798.jpg",
+      "Bird/figure799.jpg"
+    ]
+  ],
+  "unique": 4847,
+  "blocks": {
+    "bionic_bird": {
+      "train": 639,
+      "test": 80,
+      "val": 80
+    },
+    "combined": {
+      "train": 655,
+      "val": 80,
+      "test": 80
+    },
+    "quadcopter": {
+      "train": 680,
+      "test": 75,
+      "val": 80
+    },
+    "three_long": {
+      "train": 639,
+      "test": 80,
+      "val": 79
+    },
+    "three_short": {
+      "train": 640,
+      "test": 80,
+      "val": 80
+    },
+    "two_blades": {
+      "val": 80,
+      "test": 80,
+      "train": 640
+    }
+  }
+}
